@@ -40,16 +40,22 @@ const ringing = (t, now) => trigs(t, now).some(x => x.k[0] !== 'd' || now - x.at
 
 const now = new Date();
 const households = {}, names = {};
-const users = await db.collection('users').get();
+// On part des téléphones abonnés (sous-collections « push »), pour ne rater personne.
+const pushes = await db.collectionGroup('push').get();
+const uids = [...new Set(pushes.docs.map(d => d.ref.parent.parent.id))];
+console.log(`Version diagnostic : ${pushes.size} téléphone(s) abonné(s) au total, ${uids.length} compte(s).`);
 let sent = 0;
-for (const u of users.docs) {
-  const uid = u.id, { hid } = u.data();
+for (const uid of uids) {
+  const u = await db.doc(`users/${uid}`).get();
+  const { hid } = u.data() || {};
   const subs = await db.collection(`users/${uid}/push`).get();
-  if (subs.empty) continue;
+  const who = (u.data() || {}).name || uid.slice(0, 6);
+  if (subs.empty) { console.log(`${who} : aucun téléphone abonné (Récap > Activer les rappels)`); continue; }
   const mine = (await db.collection(`users/${uid}/tasks`).where('done', '==', false).get()).docs.map(d => d.data());
   if (hid && !households[hid]) households[hid] = (await db.collection(`households/${hid}/tasks`).where('done', '==', false).get()).docs.map(d => ({ ...d.data(), shared: true }));
   const tasks = [...mine, ...(hid ? households[hid] : [])];
   const badge = tasks.filter(t => ringing(t, now)).length;
+  console.log(`${who} : ${subs.size} téléphone(s) abonné(s), ${tasks.filter(t => t.rem).length} tâche(s) avec rappel, ${badge} rappel(s) en cours`);
   // Nouvelles tâches ajoutées (ou partagées) par l'autre dans la To-do à deux
   if (hid) {
     if (!names[hid]) names[hid] = ((await db.doc(`households/${hid}`).get()).data() || {}).names || {};
