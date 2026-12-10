@@ -39,7 +39,7 @@ function trigs(t, now) {
 const ringing = (t, now) => trigs(t, now).some(x => x.k[0] !== 'd' || now - x.at < 20 * 3600e3);
 
 const now = new Date();
-const households = {};
+const households = {}, names = {};
 const users = await db.collection('users').get();
 let sent = 0;
 for (const u of users.docs) {
@@ -50,6 +50,27 @@ for (const u of users.docs) {
   if (hid && !households[hid]) households[hid] = (await db.collection(`households/${hid}/tasks`).where('done', '==', false).get()).docs.map(d => ({ ...d.data(), shared: true }));
   const tasks = [...mine, ...(hid ? households[hid] : [])];
   const badge = tasks.filter(t => ringing(t, now)).length;
+  // Nouvelles tâches ajoutées (ou partagées) par l'autre dans la To-do à deux
+  if (hid) {
+    if (!names[hid]) names[hid] = ((await db.doc(`households/${hid}`).get()).data() || {}).names || {};
+    const fresh = [];
+    for (const t of households[hid]) {
+      const when = t.sharedAt || t.created;
+      if (!t.by || t.by === uid || !when || now - when > 3 * 3600e3) continue;
+      const mark = db.doc(`users/${uid}/sent/new@${String(t.id).replace(/\//g, '_')}`);
+      if (!(await mark.get()).exists) fresh.push({ t, mark });
+    }
+    if (fresh.length) {
+      const who = names[hid][fresh[0].t.by] || 'Ton copain';
+      const body = fresh.length === 1 ? `${who} a ajouté : ${fresh[0].t.title}` : `${who} a ajouté ${fresh.length} tâches : ${fresh.slice(0, 4).map(f => f.t.title).join(', ')}${fresh.length > 4 ? '…' : ''}`;
+      const payload = JSON.stringify({ title: 'To-do à deux', body, tag: 'new-' + fresh[0].t.id, badge });
+      for (const s of subs.docs) {
+        try { await webpush.sendNotification(s.data().sub, payload, { TTL: 3600 }); sent++; }
+        catch (e) { if (e.statusCode === 404 || e.statusCode === 410) await s.ref.delete(); else console.error(uid, e.statusCode, e.body); }
+      }
+      for (const f of fresh) await f.mark.set({ at: now.getTime() });
+    }
+  }
   for (const t of tasks) {
     for (const x of trigs(t, now)) {
       if (now - x.at > 2 * 3600e3) continue; // plus de 2 h de retard : on ne réveille plus
